@@ -137,6 +137,9 @@ const ROUTES = {
   list: apiList_,
   summary: apiSummary_,
   create: apiCreate_,
+  update: apiUpdate_,
+  delete: apiDelete_,
+  history: apiHistory_,
 };
 
 const LIMIT = { MEMO: 200, AUTHOR: 30, AMOUNT_MAX: 1000000000, LOCK_WAIT_MS: 10000 };
@@ -530,6 +533,96 @@ function apiCreate_(req, session) {
     SpreadsheetApp.flush();
     return { data: rec, warnings: budgetWarnings_(rec.dept, rec.item, rec.date) };
   });
+}
+
+/**
+ * 지출 수정. 검증 → 잠금 → 대상 다시 읽기 → 행 갱신 → 변경이력(이전값/새값) → 예산 초과 경고.
+ * 작성자는 처음 등록한 사람 그대로 두고, 누가 고쳤는지는 변경이력의 작업자에 남는다.
+ * 같은 행을 동시에 고치면 나중 저장이 덮어쓴다 (prd Q5).
+ */
+function apiUpdate_(req, session) {
+  const id = requireExpenseId_(req.id);
+  const input = validateExpenseInput_(req);
+  return withLock_(function () {
+    const before = findExpense_(id);
+    if (!before) throw userError_('없는 지출입니다: ' + id);
+    if (before.status !== STATUS.ACTIVE) throw userError_('삭제된 지출은 수정할 수 없습니다: ' + id);
+
+    const after = Object.assign({}, before, {
+      date: input.date, dept: input.dept, item: input.item, amount: input.amount, memo: input.memo,
+    });
+    if (['date', 'dept', 'item', 'amount', 'memo'].every(function (k) { return before[k] === after[k]; })) {
+      throw userError_('바뀐 내용이 없습니다.');
+    }
+    after.updated = nowString_();
+    getSheet_(SHEET.EXPENSE).getRange(before._row, 1, 1, HEADERS[SHEET.EXPENSE].length).setValues([toSheetRow_(after)]);
+    appendHistory_('수정', id, before, after, actorLabel_(session));
+    SpreadsheetApp.flush();
+    return { data: publicExpense_(after), warnings: budgetWarnings_(after.dept, after.item, after.date) };
+  });
+}
+
+/** 지출 삭제. 행은 지우지 않고 상태만 '삭제'로 바꾼다 */
+function apiDelete_(req, session) {
+  const id = requireExpenseId_(req.id);
+  return withLock_(function () {
+    const before = findExpense_(id);
+    if (!before) throw userError_('없는 지출입니다: ' + id);
+    if (before.status !== STATUS.ACTIVE) throw userError_('이미 삭제된 지출입니다: ' + id);
+
+    const after = Object.assign({}, before, { status: STATUS.DELETED, updated: nowString_() });
+    const sh = getSheet_(SHEET.EXPENSE);
+    sh.getRange(before._row, COL.STATUS, 1, 2).setValues([[after.status, after.updated]]);
+    appendHistory_('삭제', id, before, after, actorLabel_(session));
+    SpreadsheetApp.flush();
+    return { data: publicExpense_(after) };
+  });
+}
+
+/** 변경이력 조회. id 가 있으면 그 지출만. 최신순, limit 기본 50 (최대 200) */
+function apiHistory_(req) {
+  const id = optText_(req.id).toUpperCase();
+  if (id && !/^E\d+$/.test(id)) throw userError_('지출 ID 형식이 올바르지 않습니다 (예: E0001): ' + id);
+  let limit = Number(req.limit) || 50;
+  limit = Math.max(1, Math.min(200, Math.floor(limit)));
+
+  const sh = getSheet_(SHEET.HISTORY);
+  if (sh.getLastRow() <= 1) return { data: [] };
+  const width = HEADERS[SHEET.HISTORY].length;
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, width).getValues()
+    .map(function (r, i) {
+      return {
+        seq: i + 1,
+        at: toDateTimeString_(r[0]),
+        action: String(r[1]),
+        targetId: String(r[2]).trim(),
+        before: parseJson_(r[3]),
+        after: parseJson_(r[4]),
+        actor: String(r[5] || ''),
+      };
+    })
+    .filter(function (h) { return h.targetId && (!id || h.targetId === id); });
+
+  rows.reverse(); // 시트는 시간순으로 쌓이므로 뒤집으면 최신순
+  return { data: rows.slice(0, limit) };
+}
+
+function requireExpenseId_(v) {
+  const id = optText_(v).toUpperCase();
+  if (!/^E\d+$/.test(id)) throw userError_('지출 ID 가 올바르지 않습니다: ' + (id || '(없음)'));
+  return id;
+}
+
+function findExpense_(id) {
+  const rows = readExpenses_();
+  for (let i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i];
+  return null;
+}
+
+function parseJson_(v) {
+  const s = String(v || '').trim();
+  if (!s) return null;
+  try { return JSON.parse(s); } catch (_) { return { raw: s }; }
 }
 
 // ───────────────────────── 검증 ─────────────────────────
@@ -932,6 +1025,59 @@ function test_create() {
     const hist = getSheet_(SHEET.HISTORY);
     const last = hist.getRange(hist.getLastRow(), 1, 1, HEADERS[SHEET.HISTORY].length).getValues()[0];
     Logger.log('변경이력 마지막 행: 작업=%s 대상=%s 작업자=%s', last[1], last[2], last[5]);
+  });
+}
+
+/** 테스트용 지출 1건 등록 후 ID 반환 */
+function createTestExpense_(token, memo) {
+  return expectOk_(callApi_({ action: 'create', date: '2026-12-02', dept: '영업팀', item: '회의비',
+    amount: 10000, memo: memo }, token), '테스트 지출 등록').data.id;
+}
+
+/** ⚠ 실제로 지출 1건을 추가하고 수정한다 (변경이력 2행). 정리하려면 resetSheets */
+function test_update() {
+  withTestUser_(function (token) {
+    const id = createTestExpense_(token, '수정 테스트용');
+    const base = { action: 'update', id: id, date: '2026-12-02', dept: '영업팀', item: '회의비', amount: 10000, memo: '수정 테스트용' };
+    const merge = function (o) { return Object.assign({}, base, o); };
+
+    Logger.log('[바뀐 것 없음] %s', JSON.stringify(callApi_(base, token)));
+    Logger.log('[금액 0] %s', JSON.stringify(callApi_(merge({ amount: 0 }), token)));
+    Logger.log('[없는 ID] %s', JSON.stringify(callApi_(merge({ id: 'E9999' }), token)));
+    Logger.log('[ID 형식 오류] %s', JSON.stringify(callApi_(merge({ id: '1; DROP' }), token)));
+
+    const ok = expectOk_(callApi_(merge({ amount: 25000, memo: '금액·내용 수정됨' }), token), '정상 수정');
+    Logger.log('[정상 수정] 금액=%s 내용=%s 작성자=%s 수정일시=%s', ok.data.amount, ok.data.memo, ok.data.author, ok.data.updated);
+
+    const h = expectOk_(callApi_({ action: 'history', id: id }, token), '이력');
+    Logger.log('[이력] %s건 (기대 2: 수정, 등록) → %s', h.data.length,
+      h.data.map(function (x) { return x.action + '(' + (x.before ? x.before.amount : '-') + '→' + x.after.amount + ')'; }).join(', '));
+  });
+}
+
+/** ⚠ 실제로 지출 1건을 추가하고 삭제 상태로 바꾼다 (변경이력 2행). 정리하려면 resetSheets */
+function test_delete() {
+  withTestUser_(function (token) {
+    const id = createTestExpense_(token, '삭제 테스트용');
+    const del = expectOk_(callApi_({ action: 'delete', id: id }, token), '삭제');
+    Logger.log('[삭제] 상태=%s', del.data.status);
+    Logger.log('[다시 삭제] %s (기대 거절)', JSON.stringify(callApi_({ action: 'delete', id: id }, token)));
+    Logger.log('[삭제 후 수정] %s (기대 거절)', JSON.stringify(callApi_({ action: 'update', id: id, date: '2026-12-02',
+      dept: '영업팀', item: '회의비', amount: 1, memo: 'x' }, token)));
+
+    const shown = expectOk_(callApi_({ action: 'list' }, token), 'list').data.some(function (r) { return r.id === id; });
+    const all = expectOk_(callApi_({ action: 'list', includeDeleted: true }, token), 'list 삭제 포함').data
+      .filter(function (r) { return r.id === id; })[0];
+    Logger.log('[기본 목록에 보임] %s (기대 false) / [삭제 포함 목록] 상태=%s', shown, all && all.status);
+    Logger.log('[시트 행 유지] %s (기대 true)', !!findExpense_(id));
+  });
+}
+
+function test_history() {
+  withTestUser_(function (token) {
+    const h = expectOk_(callApi_({ action: 'history', limit: 5 }, token), '최근 이력');
+    h.data.forEach(function (x) { Logger.log('  %s %s %s by %s', x.at, x.action, x.targetId, x.actor); });
+    Logger.log('[ID 형식 오류] %s', JSON.stringify(callApi_({ action: 'history', id: 'abc' }, token)));
   });
 }
 

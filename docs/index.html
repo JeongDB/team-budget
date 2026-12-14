@@ -37,7 +37,7 @@
     th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
     th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-    td.memo { white-space: normal; }
+    td.memo { white-space: normal; min-width: 14em; }
     tr.total td { font-weight: 600; background: #fafbfc; }
     tr.warn td { background: var(--warn-bg); }
     tr.over td { background: var(--over-bg); }
@@ -59,6 +59,19 @@
     .form-actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
     .hint { font-size: 12px; color: var(--muted); }
     input:invalid:not(:placeholder-shown) { border-color: var(--over); }
+    label.check { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 6px; }
+    tr.deleted td { color: var(--muted); }
+    tr.deleted td.strike { text-decoration: line-through; }
+    tr.editing td { background: #eef4ff; }
+    .row-actions { display: flex; gap: 4px; }
+    .row-actions button { padding: 2px 8px; font-size: 12px; }
+    button.danger { color: var(--over); border-color: #f1b8b4; }
+    form.editing { outline: 2px solid var(--accent); outline-offset: 8px; border-radius: 4px; }
+    td.diff { white-space: normal; font-size: 13px; }
+    td.diff div + div { margin-top: 2px; }
+    .act-등록 { color: #1e6b34; font-weight: 600; }
+    .act-수정 { color: var(--accent); font-weight: 600; }
+    .act-삭제 { color: var(--over); font-weight: 600; }
   </style>
 </head>
 <body>
@@ -106,6 +119,7 @@
         <label>종료일
           <input type="date" id="f-to">
         </label>
+        <label class="check"><input type="checkbox" id="f-deleted"> 삭제된 항목도 보기</label>
         <button type="submit" class="primary" id="btn-search">조회</button>
         <button type="button" id="btn-reset">초기화</button>
       </form>
@@ -136,6 +150,7 @@
         </div>
         <div class="form-actions">
           <button type="submit" class="primary" id="btn-save">등록</button>
+          <button type="button" id="btn-cancel" hidden>수정 취소</button>
           <span class="hint" id="budget-hint"></span>
         </div>
       </form>
@@ -164,10 +179,29 @@
           <thead>
             <tr>
               <th>ID</th><th>일자</th><th>부서</th><th>항목</th><th class="num">금액</th>
-              <th>내용</th><th>작성자</th><th>수정일시</th>
+              <th>내용</th><th>작성자</th><th>상태</th><th>수정일시</th><th>작업</th>
             </tr>
           </thead>
-          <tbody id="list-body"><tr><td colspan="8" class="empty">불러오는 중…</td></tr></tbody>
+          <tbody id="list-body"><tr><td colspan="10" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>변경이력 <span class="sub" id="history-caption"></span></h2>
+      <form id="history-form" class="filters">
+        <label>지출 ID
+          <input type="text" id="h-id" placeholder="예: E0001 (비우면 전체)" maxlength="10" autocapitalize="characters">
+        </label>
+        <button type="submit" class="primary">이력 조회</button>
+        <button type="button" id="btn-history-all">전체 보기</button>
+      </form>
+      <div class="table-wrap" style="margin-top:12px">
+        <table>
+          <thead>
+            <tr><th>일시</th><th>작업</th><th>대상 ID</th><th>작업자</th><th>변경 내용</th></tr>
+          </thead>
+          <tbody id="history-body"><tr><td colspan="5" class="empty">불러오는 중…</td></tr></tbody>
         </table>
       </div>
     </section>

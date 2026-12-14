@@ -138,7 +138,17 @@
       item: $("f-item").value,
       from: $("f-from").value,
       to: $("f-to").value,
+      includeDeleted: $("f-deleted").checked,
     };
+  }
+
+  function smallButton(text, onClick, className) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    if (className) b.className = className;
+    b.addEventListener("click", onClick);
+    return b;
   }
 
   // ─────────── 그리기 ───────────
@@ -180,20 +190,96 @@
     $("list-caption").textContent = rows.length + "건 · 합계 " + won(total) + "원";
     const body = $("list-body");
     body.replaceChildren();
-    if (!rows.length) { body.appendChild(emptyRow(8, "조건에 맞는 지출이 없습니다.")); return; }
+    if (!rows.length) { body.appendChild(emptyRow(10, "조건에 맞는 지출이 없습니다.")); return; }
 
     rows.forEach((r) => {
+      const deleted = r.status !== "정상";
       const tr = document.createElement("tr");
+      if (deleted) tr.className = "deleted";
+      else if (editing && editing.id === r.id) tr.className = "editing";
       tr.appendChild(td(r.id));
       tr.appendChild(td(r.date));
       tr.appendChild(td(r.dept));
       tr.appendChild(td(r.item));
-      tr.appendChild(td(won(r.amount), "num"));
+      tr.appendChild(td(won(r.amount), "num strike"));
       tr.appendChild(td(r.memo, "memo"));
       tr.appendChild(td(r.author));
+      tr.appendChild(td(r.status));
       tr.appendChild(td(r.updated));
+
+      const actions = document.createElement("td");
+      const box = document.createElement("div");
+      box.className = "row-actions";
+      if (!deleted) {
+        box.appendChild(smallButton("수정", () => startEdit(r)));
+        box.appendChild(smallButton("삭제", () => deleteExpense(r), "danger"));
+      }
+      box.appendChild(smallButton("이력", () => showHistoryFor(r.id)));
+      actions.appendChild(box);
+      tr.appendChild(actions);
       body.appendChild(tr);
     });
+  }
+
+  // ─────────── 변경이력 ───────────
+
+  const FIELD_LABEL = { date: "일자", dept: "부서", item: "항목", amount: "금액", memo: "내용", author: "작성자", status: "상태" };
+  const fmtField = (k, v) => (k === "amount" ? won(v) + "원" : String(v));
+
+  /** 이력 1건 → 사람이 읽는 변경 내용 줄 목록 */
+  function diffLines(h) {
+    if (h.action === "등록" && h.after) {
+      const a = h.after;
+      return [a.date + " · " + a.dept + " · " + a.item + " · " + won(a.amount) + "원 · " + a.memo];
+    }
+    if (!h.before || !h.after) return ["(내용 없음)"];
+    const lines = [];
+    Object.keys(FIELD_LABEL).forEach((k) => {
+      if (h.before[k] !== h.after[k]) {
+        lines.push(FIELD_LABEL[k] + ": " + fmtField(k, h.before[k]) + " → " + fmtField(k, h.after[k]));
+      }
+    });
+    return lines.length ? lines : ["(바뀐 값 없음)"];
+  }
+
+  function renderHistory(rows, id) {
+    $("history-caption").textContent = (id ? id + " · " : "최근 ") + rows.length + "건 (최신순)";
+    const body = $("history-body");
+    body.replaceChildren();
+    if (!rows.length) { body.appendChild(emptyRow(5, "변경이력이 없습니다.")); return; }
+    rows.forEach((h) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(td(h.at));
+      tr.appendChild(td(h.action, "act-" + h.action));
+      tr.appendChild(td(h.targetId));
+      tr.appendChild(td(h.actor || "-"));
+      const cell = document.createElement("td");
+      cell.className = "diff";
+      diffLines(h).forEach((line) => {
+        const div = document.createElement("div");
+        div.textContent = line;
+        cell.appendChild(div);
+      });
+      tr.appendChild(cell);
+      body.appendChild(tr);
+    });
+  }
+
+  async function loadHistory() {
+    const id = $("h-id").value.trim().toUpperCase();
+    if (id && !/^E\d+$/.test(id)) { showMessage("지출 ID 는 E0001 같은 형식입니다.", "error"); return; }
+    try {
+      const res = await api("history", { id: id, limit: 50 });
+      renderHistory(res.data, id);
+    } catch (e) {
+      showMessage(e.message, "error");
+    }
+  }
+
+  function showHistoryFor(id) {
+    $("h-id").value = id;
+    loadHistory();
+    $("history-body").closest("section").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   // ─────────── 등록 폼 ───────────
@@ -201,6 +287,7 @@
   const LIMIT = { MEMO: 200 };
   const today = () => new Date().toLocaleDateString("sv-SE"); // YYYY-MM-DD (브라우저 현지 시간)
   let hintSeq = 0; // 늦게 도착한 예산 안내 응답이 최신 값을 덮어쓰지 않게
+  let editing = null; // 수정 중인 지출(원래 값). null 이면 등록 모드
 
   function readForm() {
     return {
@@ -236,7 +323,10 @@
       const row = s.rows.find((r) => r.item === v.item);
       if (!row) { hint.textContent = "이 부서·항목에는 예산이 없습니다."; return; }
       const add = /^\d+$/.test(v.amount) ? Number(v.amount) : 0;
-      const after = row.spent + add;
+      // 수정 중이면 원래 금액은 이미 집행액에 들어 있으므로 빼고 계산
+      const counted = editing && editing.dept === v.dept && editing.item === v.item &&
+        editing.date.slice(0, 4) === s.year ? editing.amount : 0;
+      const after = row.spent - counted + add;
       let text = s.year + "년 예산 " + won(row.budget) + "원 · 집행 " + won(row.spent) + "원 · 잔액 " + won(row.remaining) + "원";
       if (add && v.date.slice(0, 4) === s.year && after > row.budget) {
         text += " → ⚠ 저장하면 " + won(after - row.budget) + "원 초과";
@@ -259,13 +349,20 @@
     $("btn-save").disabled = true;
     showMessage("저장하는 중…", "info");
     try {
-      const res = await api("create", Object.assign({}, v, { amount: Number(v.amount) }));
-      const done = res.data.id + " 등록 완료 (" + res.data.dept + " " + res.data.item + " " + won(res.data.amount) + "원)";
+      const payload = Object.assign({}, v, { amount: Number(v.amount) });
+      let res, done;
+      if (editing) {
+        res = await api("update", Object.assign(payload, { id: editing.id }));
+        done = res.data.id + " 수정 완료 (" + res.data.dept + " " + res.data.item + " " + won(res.data.amount) + "원)";
+        cancelEdit();
+      } else {
+        res = await api("create", payload);
+        done = res.data.id + " 등록 완료 (" + res.data.dept + " " + res.data.item + " " + won(res.data.amount) + "원)";
+        $("e-amount").value = "";
+        $("e-memo").value = "";
+      }
       if (res.warnings.length) showMessage(done + "\n⚠ " + res.warnings.join("\n⚠ "), "warn");
       else showMessage(done, "success");
-
-      $("e-amount").value = "";
-      $("e-memo").value = "";
       await refresh({ keepMessage: true });
       updateBudgetHint();
     } catch (e) {
@@ -275,11 +372,60 @@
     }
   }
 
+  /** 목록의 [수정] → 폼에 값을 채우고 수정 모드로 */
+  function startEdit(r) {
+    editing = r;
+    $("e-date").value = r.date;
+    $("e-dept").value = r.dept;
+    $("e-item").value = r.item;
+    $("e-amount").value = r.amount;
+    $("e-memo").value = r.memo;
+    $("e-author").value = r.author; // 수정해도 작성자는 처음 등록한 사람 그대로
+    $("form-title").textContent = "지출 수정 (" + r.id + ")";
+    $("btn-save").textContent = "수정 저장";
+    $("btn-cancel").hidden = false;
+    $("expense-form").classList.add("editing");
+    $("expense-form").scrollIntoView({ behavior: "smooth", block: "center" });
+    document.querySelectorAll("#list-body tr.editing").forEach((tr) => tr.classList.remove("editing"));
+    showMessage(r.id + " 을(를) 수정합니다. 값을 바꾸고 [수정 저장]을 누르세요.", "info");
+    updateBudgetHint();
+  }
+
+  function cancelEdit() {
+    editing = null;
+    $("expense-form").reset();
+    $("e-date").value = today();
+    $("e-author").value = user ? user.name : "";
+    $("form-title").textContent = "지출 등록";
+    $("btn-save").textContent = "등록";
+    $("btn-cancel").hidden = true;
+    $("expense-form").classList.remove("editing");
+    $("budget-hint").textContent = "";
+    document.querySelectorAll("#list-body tr.editing").forEach((tr) => tr.classList.remove("editing"));
+  }
+
+  /** 목록의 [삭제] → 확인 후 상태를 '삭제'로 */
+  async function deleteExpense(r) {
+    const ok = window.confirm(r.id + " (" + r.date + " · " + r.dept + " · " + r.item + " · " + won(r.amount) + "원)\n\n" +
+      "이 지출을 삭제할까요? 시트에서 행은 남고 상태만 '삭제'로 바뀝니다.");
+    if (!ok) return;
+    showMessage("삭제하는 중…", "info");
+    try {
+      const res = await api("delete", { id: r.id });
+      if (editing && editing.id === r.id) cancelEdit();
+      showMessage(res.data.id + " 삭제 완료", "success");
+      await refresh({ keepMessage: true });
+    } catch (e) {
+      showMessage(e.message, "error");
+    }
+  }
+
   function initForm(meta) {
     fillSelect($("e-dept"), meta.depts);
     fillSelect($("e-item"), meta.items);
     $("e-date").value = today();
     $("expense-form").addEventListener("submit", submitExpense);
+    $("btn-cancel").addEventListener("click", () => { cancelEdit(); showMessage(""); });
     ["e-dept", "e-item", "e-date"].forEach((id) => $(id).addEventListener("change", updateBudgetHint));
     let timer;
     $("e-amount").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(updateBudgetHint, 400); });
@@ -301,6 +447,7 @@
       ]);
       renderList(list.data);
       renderSummary(summary.data);
+      loadHistory();
       if (!keepMessage) showMessage("");
     } catch (e) {
       showMessage(e.message, "error");
@@ -337,7 +484,9 @@
     $("btn-logout").addEventListener("click", logout);
     $("filters").addEventListener("submit", (ev) => { ev.preventDefault(); refresh(); });
     $("btn-reset").addEventListener("click", () => { $("filters").reset(); refresh(); });
-    ["f-dept", "f-item"].forEach((id) => $(id).addEventListener("change", () => refresh()));
+    ["f-dept", "f-item", "f-deleted"].forEach((id) => $(id).addEventListener("change", () => refresh()));
+    $("history-form").addEventListener("submit", (ev) => { ev.preventDefault(); loadHistory(); });
+    $("btn-history-all").addEventListener("click", () => { $("h-id").value = ""; loadHistory(); });
 
     if (!token) { showLogin(); return; }
     // 이 탭에서 이미 로그인했다면(새로고침) 저장된 토큰으로 바로 들어간다

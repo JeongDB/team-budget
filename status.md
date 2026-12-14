@@ -20,7 +20,7 @@
 | 6 | 삭제 | ⬜ 대기 | |
 | 7 | 변경이력 확인 | ⬜ 대기 | |
 | 8 | Apps Script 배포 | ⬜ 대기 | |
-| 9 | GitHub Pages 공개 | ⬜ 대기 | |
+| 9 | GitHub Pages 공개 | ✅ 공개됨(조회만) | 사용자 요청으로 조회 기능만 먼저 공개. 저장소 https://github.com/JeongDB/team-budget , 페이지 https://jeongdb.github.io/team-budget/ (main /docs). 4~7단계 후 push 하면 자동 반영 |
 
 상태 표기: ⬜ 대기 · 🔄 진행 중 · ⏸ 사용자 작업 대기 · ✅ 완료 · ❌ 막힘
 
@@ -41,3 +41,4 @@
 - 2026-12-14: 사용자 요청으로 2단계 진행(1단계 실행 결과는 아직 받지 못함). doPost 라우팅, meta/list/summary, 오류 처리, test_meta/test_list/test_summary/test_errors 작성. Node 모의 환경에서 전체 테스트 기대값 일치 확인
 - 2026-12-14: 3단계 진행(1·2단계 실제 실행 결과는 아직 받지 못함). 필터·집행률 표(90% 이상 노랑, 100% 초과 빨강)·지출 목록 화면 작성. 시트 값은 textContent 로만 출력
 - 2026-12-14: 사용자가 config.js 에 웹앱 URL 입력. curl 로 웹앱 동작 확인 → 1·2단계 완료. 로컬 서버 404 는 favicon.ico 요청이었음 → index.html 에 빈 아이콘 추가
+- 2026-12-14: 사용자 요청으로 git init, 첫 커밋, 공개 저장소 JeongDB/team-budget 생성·push, GitHub Pages(main /docs) 활성화. 공개 전 비밀값 검색 결과 없음

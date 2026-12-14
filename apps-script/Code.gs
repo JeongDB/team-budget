@@ -117,7 +117,10 @@ const ROUTES = {
   meta: apiMeta_,
   list: apiList_,
   summary: apiSummary_,
+  create: apiCreate_,
 };
+
+const LIMIT = { MEMO: 200, AUTHOR: 30, AMOUNT_MAX: 1000000000, LOCK_WAIT_MS: 10000 };
 
 // ───────────────────────── 조회 API ─────────────────────────
 
@@ -188,6 +191,164 @@ function apiSummary_(req) {
   }, { item: '합계', budget: 0, spent: 0 }));
 
   return { data: { year: BUDGET_YEAR, dept: dept || '', rows: rows, total: total } };
+}
+
+// ───────────────────────── 쓰기 API ─────────────────────────
+
+/** 지출 등록. 검증 → 잠금 → ID 발급 → 행 추가 → 변경이력 → 예산 초과 경고 */
+function apiCreate_(req) {
+  const input = validateExpenseInput_(req);
+  return withLock_(function () {
+    const sh = getSheet_(SHEET.EXPENSE);
+    const rec = {
+      id: nextId_(sh),
+      date: input.date,
+      dept: input.dept,
+      item: input.item,
+      amount: input.amount,
+      memo: input.memo,
+      author: input.author,
+      status: STATUS.ACTIVE,
+      updated: nowString_(),
+    };
+    sh.getRange(sh.getLastRow() + 1, 1, 1, HEADERS[SHEET.EXPENSE].length).setValues([toSheetRow_(rec)]);
+    appendHistory_('등록', rec.id, null, rec);
+    SpreadsheetApp.flush();
+    return { data: rec, warnings: budgetWarnings_(rec.dept, rec.item, rec.date) };
+  });
+}
+
+// ───────────────────────── 검증 ─────────────────────────
+
+/**
+ * 지출 입력값 검증. 통과하면 정리된 값을 돌려주고, 아니면 userError 를 던진다.
+ * 문제가 여러 개면 한 번에 모아서 알려 준다.
+ */
+function validateExpenseInput_(req) {
+  const errors = [];
+  const out = {};
+
+  out.date = optText_(req.date);
+  if (!out.date) errors.push('일자를 입력하세요.');
+  else if (!isValidDate_(out.date)) errors.push('일자 형식이 올바르지 않습니다 (YYYY-MM-DD).');
+
+  out.amount = parseAmount_(req.amount);
+  if (out.amount === null) errors.push('금액은 1원 이상의 정수로 입력하세요.');
+  else if (out.amount > LIMIT.AMOUNT_MAX) errors.push('금액이 너무 큽니다 (최대 ' + won_(LIMIT.AMOUNT_MAX) + '원).');
+
+  out.dept = optText_(req.dept);
+  out.item = optText_(req.item);
+  const budgets = readBudgets_();
+  if (!out.dept) errors.push('부서를 선택하세요.');
+  else if (!budgets.some(function (b) { return b.dept === out.dept; })) errors.push('등록되지 않은 부서입니다: ' + out.dept);
+  if (!out.item) errors.push('항목을 선택하세요.');
+  else if (!budgets.some(function (b) { return b.item === out.item; })) errors.push('등록되지 않은 항목입니다: ' + out.item);
+  if (out.dept && out.item && !findBudget_(budgets, out.dept, out.item) &&
+      budgets.some(function (b) { return b.dept === out.dept; }) &&
+      budgets.some(function (b) { return b.item === out.item; })) {
+    errors.push('예산이 없는 부서·항목 조합입니다: ' + out.dept + ' / ' + out.item);
+  }
+
+  out.memo = cleanText_(req.memo);
+  if (!out.memo) errors.push('내용을 입력하세요.');
+  else if (out.memo.length > LIMIT.MEMO) errors.push('내용은 ' + LIMIT.MEMO + '자 이하로 입력하세요.');
+
+  out.author = cleanText_(req.author);
+  if (!out.author) errors.push('작성자를 입력하세요.');
+  else if (out.author.length > LIMIT.AUTHOR) errors.push('작성자는 ' + LIMIT.AUTHOR + '자 이하로 입력하세요.');
+
+  if (errors.length) throw userError_(errors.join(' / '));
+  return out;
+}
+
+/** 숫자 또는 숫자 문자열 → 양의 정수. 아니면 null (0, 음수, 소수, 쉼표·문자 포함은 거절) */
+function parseAmount_(v) {
+  let n;
+  if (typeof v === 'number') n = v;
+  else if (typeof v === 'string' && /^\d+$/.test(v.trim())) n = Number(v.trim());
+  else return null;
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/** 앞뒤 공백·제어문자 제거 */
+function cleanText_(v) {
+  return optText_(v).replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+}
+
+/** 시트에 쓸 때 수식으로 해석되지 않도록 = + - @ 로 시작하는 문자열 앞에 ' 를 붙인다 */
+function sheetSafe_(s) {
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+function findBudget_(budgets, dept, item) {
+  for (let i = 0; i < budgets.length; i++) {
+    if (budgets[i].dept === dept && budgets[i].item === item) return budgets[i];
+  }
+  return null;
+}
+
+/** 저장 후 해당 부서·항목의 연간 집행액이 예산을 넘으면 경고 문구를 돌려준다 */
+function budgetWarnings_(dept, item, date) {
+  if (date.slice(0, 4) !== BUDGET_YEAR) {
+    return [date.slice(0, 4) + '년 지출은 ' + BUDGET_YEAR + '년 예산 집행률 계산에 포함되지 않습니다.'];
+  }
+  const b = findBudget_(readBudgets_(), dept, item);
+  if (!b) return [];
+  const spent = readExpenses_().reduce(function (sum, r) {
+    return (r.status === STATUS.ACTIVE && r.dept === dept && r.item === item &&
+            r.date.slice(0, 4) === BUDGET_YEAR) ? sum + r.amount : sum;
+  }, 0);
+  if (spent <= b.budget) return [];
+  const rate = b.budget > 0 ? Math.round((spent / b.budget) * 1000) / 10 : null;
+  return [dept + ' ' + item + ' 예산 초과: 집행 ' + won_(spent) + '원 / 예산 ' + won_(b.budget) + '원' +
+          (rate === null ? '' : ' (' + rate + '%)') + ', 초과액 ' + won_(spent - b.budget) + '원'];
+}
+
+// ───────────────────────── 쓰기 도우미 ─────────────────────────
+
+/** 스크립트 전체 잠금 안에서 fn 실행. 동시 저장 시 ID 중복·행 덮어쓰기를 막는다 */
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LIMIT.LOCK_WAIT_MS)) {
+    throw userError_('다른 저장이 진행 중입니다. 잠시 후 다시 시도하세요.');
+  }
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 지출 시트의 가장 큰 ID 번호 + 1 (반드시 잠금 안에서 호출) */
+function nextId_(sh) {
+  let max = 0;
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, COL.ID, sh.getLastRow() - 1, 1).getValues().forEach(function (r) {
+      const m = /^E(\d+)$/.exec(String(r[0]).trim());
+      if (m) max = Math.max(max, Number(m[1]));
+    });
+  }
+  return formatId_(max + 1);
+}
+
+function toSheetRow_(rec) {
+  return [rec.id, rec.date, sheetSafe_(rec.dept), sheetSafe_(rec.item), rec.amount,
+          sheetSafe_(rec.memo), sheetSafe_(rec.author), rec.status, rec.updated];
+}
+
+/** 변경이력 1행 추가. 이전값/새값은 JSON 문자열 (반드시 잠금 안에서 호출) */
+function appendHistory_(action, id, before, after) {
+  const sh = getSheet_(SHEET.HISTORY);
+  const row = [
+    nowString_(), action, id,
+    before ? JSON.stringify(publicExpense_(before)) : '',
+    after ? JSON.stringify(publicExpense_(after)) : '',
+  ];
+  sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setValues([row]);
+}
+
+function won_(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 // ───────────────────────── 시트 읽기 ─────────────────────────
@@ -359,6 +520,48 @@ function test_errors() {
   const raw = doPost({ postData: { contents: '{not json' } });
   Logger.log('[깨진 JSON] %s', raw.getContent());
   Logger.log('[관리 함수 호출 시도] %s', JSON.stringify(callApi_({ action: 'setupSheets' })));
+}
+
+/**
+ * ⚠ 실제로 지출 3건과 변경이력 3행을 추가한다. 끝난 뒤 깨끗하게 하려면 resetSheets 실행.
+ */
+function test_create() {
+  const base = { action: 'create', date: '2026-12-01', dept: '기획팀', item: '회의비',
+                 amount: 50000, memo: '테스트 등록', author: '테스트A' };
+  const merge = function (o) { return Object.assign({}, base, o); };
+
+  // 거절되어야 하는 입력
+  [
+    ['금액 0', { amount: 0 }],
+    ['금액 음수', { amount: -1000 }],
+    ['금액 소수', { amount: 1.5 }],
+    ['금액 문자', { amount: 'abc' }],
+    ['금액 쉼표', { amount: '1,000' }],
+    ['없는 부서', { dept: '인사팀' }],
+    ['없는 항목', { item: '식비' }],
+    ['잘못된 일자', { date: '2026-02-30' }],
+    ['내용 없음', { memo: '   ' }],
+    ['작성자 없음', { author: '' }],
+    ['여러 오류', { amount: 0, dept: '', memo: '' }],
+  ].forEach(function (c) {
+    const res = callApi_(merge(c[1]));
+    Logger.log('[거절 기대] %s → ok=%s %s', c[0], res.ok, res.error || '');
+  });
+
+  // 저장되어야 하는 입력
+  const ok = callApi_(base);
+  Logger.log('[정상] ok=%s id=%s warnings=%s', ok.ok, ok.data && ok.data.id, JSON.stringify(ok.warnings));
+
+  const formula = callApi_(merge({ memo: '=1+1 수식 주입 시도', amount: '12000' }));
+  Logger.log('[수식 내용] ok=%s id=%s 저장된 내용=%s', formula.ok, formula.data && formula.data.id,
+    formula.data && formula.data.memo);
+
+  // 개발팀 교육비: 기존 2,800,000 + 300,000 → 예산 3,000,000 초과
+  const over = callApi_(merge({ dept: '개발팀', item: '교육비', amount: 300000, memo: '예산 초과 시험' }));
+  Logger.log('[예산 초과] ok=%s id=%s warnings=%s', over.ok, over.data && over.data.id, JSON.stringify(over.warnings));
+
+  const hist = getSheet_(SHEET.HISTORY);
+  Logger.log('변경이력 행 수: %s (기대: 이전 + 3)', hist.getLastRow() - 1);
 }
 
 // ───────────────────────── 관리 함수 (편집기 전용) ─────────────────────────

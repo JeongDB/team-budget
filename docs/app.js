@@ -131,14 +131,110 @@
     });
   }
 
+  // ─────────── 등록 폼 ───────────
+
+  const AUTHOR_KEY = "teamBudget.author";
+  const LIMIT = { MEMO: 200, AUTHOR: 30 };
+  const today = () => new Date().toLocaleDateString("sv-SE"); // YYYY-MM-DD (브라우저 현지 시간)
+  let hintSeq = 0; // 늦게 도착한 예산 안내 응답이 최신 값을 덮어쓰지 않게
+
+  function readForm() {
+    return {
+      date: $("e-date").value,
+      dept: $("e-dept").value,
+      item: $("e-item").value,
+      amount: $("e-amount").value.trim(),
+      memo: $("e-memo").value.trim(),
+      author: $("e-author").value.trim(),
+    };
+  }
+
+  /** 화면 쪽 기본 검증 (최종 판단은 서버). 문제 목록을 돌려준다 */
+  function validateForm(v) {
+    const errors = [];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.date)) errors.push("일자를 입력하세요.");
+    if (!v.dept) errors.push("부서를 선택하세요.");
+    if (!v.item) errors.push("항목을 선택하세요.");
+    if (!/^\d+$/.test(v.amount) || Number(v.amount) < 1) errors.push("금액은 1원 이상의 정수로 입력하세요.");
+    if (!v.memo) errors.push("내용을 입력하세요.");
+    else if (v.memo.length > LIMIT.MEMO) errors.push("내용은 " + LIMIT.MEMO + "자 이하로 입력하세요.");
+    if (!v.author) errors.push("작성자를 입력하세요.");
+    else if (v.author.length > LIMIT.AUTHOR) errors.push("작성자는 " + LIMIT.AUTHOR + "자 이하로 입력하세요.");
+    return errors;
+  }
+
+  /** 부서·항목·금액이 정해지면 잔액을 보여 주고, 저장 시 예산 초과가 예상되면 미리 알려 준다 */
+  async function updateBudgetHint() {
+    const v = readForm();
+    const hint = $("budget-hint");
+    const seq = ++hintSeq;
+    if (!v.dept || !v.item) { hint.textContent = ""; hint.style.color = ""; return; }
+    try {
+      const s = (await api("summary", { dept: v.dept })).data;
+      if (seq !== hintSeq) return;
+      const row = s.rows.find((r) => r.item === v.item);
+      if (!row) { hint.textContent = "이 부서·항목에는 예산이 없습니다."; return; }
+      const add = /^\d+$/.test(v.amount) ? Number(v.amount) : 0;
+      const after = row.spent + add;
+      let text = s.year + "년 예산 " + won(row.budget) + "원 · 집행 " + won(row.spent) + "원 · 잔액 " + won(row.remaining) + "원";
+      if (add && v.date.slice(0, 4) === s.year && after > row.budget) {
+        text += " → ⚠ 저장하면 " + won(after - row.budget) + "원 초과";
+        hint.style.color = "var(--over)";
+      } else {
+        hint.style.color = "";
+      }
+      hint.textContent = text;
+    } catch (e) {
+      if (seq === hintSeq) hint.textContent = "";
+    }
+  }
+
+  async function submitExpense(ev) {
+    ev.preventDefault();
+    const v = readForm();
+    const errors = validateForm(v);
+    if (errors.length) { showMessage(errors.join("\n"), "error"); return; }
+
+    $("btn-save").disabled = true;
+    showMessage("저장하는 중…", "info");
+    try {
+      const res = await api("create", Object.assign({}, v, { amount: Number(v.amount) }));
+      localStorage.setItem(AUTHOR_KEY, v.author);
+      const done = res.data.id + " 등록 완료 (" + res.data.dept + " " + res.data.item + " " + won(res.data.amount) + "원)";
+      if (res.warnings.length) showMessage(done + "\n⚠ " + res.warnings.join("\n⚠ "), "warn");
+      else showMessage(done, "success");
+
+      $("e-amount").value = "";
+      $("e-memo").value = "";
+      await refresh({ keepMessage: true });
+      updateBudgetHint();
+    } catch (e) {
+      showMessage(e.message, "error");
+    } finally {
+      $("btn-save").disabled = false;
+    }
+  }
+
+  function initForm(meta) {
+    fillSelect($("e-dept"), meta.depts);
+    fillSelect($("e-item"), meta.items);
+    $("e-date").value = today();
+    $("e-author").value = localStorage.getItem(AUTHOR_KEY) || "";
+    $("expense-form").addEventListener("submit", submitExpense);
+    ["e-dept", "e-item", "e-date"].forEach((id) => $(id).addEventListener("change", updateBudgetHint));
+    let timer;
+    $("e-amount").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(updateBudgetHint, 400); });
+  }
+
   // ─────────── 동작 ───────────
 
-  async function refresh() {
+  async function refresh(opts) {
+    const keepMessage = opts && opts.keepMessage;
     const f = currentFilters();
     if (f.from && f.to && f.from > f.to) { showMessage("시작일이 종료일보다 늦습니다.", "error"); return; }
 
     $("btn-search").disabled = true;
-    showMessage("불러오는 중…", "info");
+    if (!keepMessage) showMessage("불러오는 중…", "info");
     try {
       const [list, summary] = await Promise.all([
         api("list", f),
@@ -146,7 +242,7 @@
       ]);
       renderList(list.data);
       renderSummary(summary.data);
-      showMessage("");
+      if (!keepMessage) showMessage("");
     } catch (e) {
       showMessage(e.message, "error");
     } finally {
@@ -157,12 +253,13 @@
   async function init() {
     $("filters").addEventListener("submit", (ev) => { ev.preventDefault(); refresh(); });
     $("btn-reset").addEventListener("click", () => { $("filters").reset(); refresh(); });
-    ["f-dept", "f-item"].forEach((id) => $(id).addEventListener("change", refresh));
+    ["f-dept", "f-item"].forEach((id) => $(id).addEventListener("change", () => refresh()));
 
     try {
       const meta = await api("meta");
       fillSelect($("f-dept"), meta.data.depts);
       fillSelect($("f-item"), meta.data.items);
+      initForm(meta.data);
     } catch (e) {
       showMessage(e.message, "error");
       $("summary-body").replaceChildren(emptyRow(5, "데이터를 불러오지 못했습니다."));

@@ -13,6 +13,8 @@
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     .header-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .user-box { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+    input[readonly] { background: #f3f4f6; color: var(--muted); }
     #login { max-width: 360px; margin: 60px auto; }
     #login form { display: grid; gap: 12px; }
     #login-msg { color: var(--over); font-size: 13px; min-height: 1em; }
@@ -63,18 +65,25 @@
   <header>
     <div class="header-row">
       <h1>팀 예산관리</h1>
-      <button type="button" id="btn-logout" hidden>로그아웃</button>
+      <div id="user-box" class="user-box" hidden>
+        <span id="user-name"></span>님
+        <button type="button" id="btn-logout">로그아웃</button>
+      </div>
     </div>
-    <div class="notice">⚠ 가상 데이터 전용 데모입니다. 비밀번호를 아는 사람은 누구나 읽고 쓸 수 있으니 실제 정보를 입력하지 마세요.</div>
+    <div class="notice">⚠ 가상 데이터 전용 데모입니다. 실제 정보를 입력하지 마세요.</div>
   </header>
 
   <section id="login" hidden>
-    <h2>비밀번호 입력</h2>
+    <h2>로그인</h2>
     <form id="login-form">
+      <label>아이디
+        <input type="text" id="login-id" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
       <label>비밀번호
         <input type="password" id="login-pw" autocomplete="current-password" required>
       </label>
-      <button type="submit" class="primary" id="btn-login">들어가기</button>
+      <button type="submit" class="primary" id="btn-login">로그인</button>
+      <div class="hint">계정은 관리자가 만들어 줍니다.</div>
       <div id="login-msg" role="alert"></div>
     </form>
   </section>
@@ -121,8 +130,8 @@
           <label class="wide">내용
             <input type="text" id="e-memo" maxlength="200" placeholder="지출 내용 (최대 200자)" required>
           </label>
-          <label>작성자
-            <input type="text" id="e-author" maxlength="30" placeholder="예: 테스트A" required>
+          <label>작성자 (로그인한 사람)
+            <input type="text" id="e-author" readonly tabindex="-1">
           </label>
         </div>
         <div class="form-actions">

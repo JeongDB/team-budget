@@ -7,16 +7,19 @@
   const $ = (id) => document.getElementById(id);
   const won = (n) => Number(n).toLocaleString("ko-KR");
 
-  // 비밀번호는 코드에 없다. 사용자가 입력한 값을 이 탭에서만 기억한다(sessionStorage: 탭을 닫으면 사라짐).
-  // 확인은 서버(Apps Script)가 요청마다 한다.
-  const PW_KEY = "teamBudget.pw";
-  let password = sessionStorage.getItem(PW_KEY) || "";
+  // 로그인하면 서버가 토큰을 준다. 토큰과 사용자 정보는 이 탭의 sessionStorage 에만 둔다(탭을 닫으면 사라짐).
+  // 비밀번호는 로그인 요청에만 쓰고 저장하지 않는다. 확인은 서버(Apps Script)가 요청마다 한다.
+  const TOKEN_KEY = "teamBudget.token";
+  const USER_KEY = "teamBudget.user";
+  let token = sessionStorage.getItem(TOKEN_KEY) || "";
+  let user = null;
+  try { user = JSON.parse(sessionStorage.getItem(USER_KEY) || "null"); } catch (e) { user = null; }
 
   // ─────────── API ───────────
 
   /**
    * Apps Script 호출. CORS 사전 요청을 피하려고 POST + text/plain, 커스텀 헤더 없음.
-   * 비밀번호는 본문에 함께 보낸다. 성공하면 { data, warnings }, 실패하면 Error(code 포함)를 던진다.
+   * 토큰은 본문에 함께 보낸다. 성공하면 { data, warnings }, 실패하면 Error(code 포함)를 던진다.
    */
   async function api(action, payload) {
     if (!URL_) throw new Error("config.js 의 WEB_APP_URL 이 비어 있습니다. Apps Script 웹앱 주소를 넣어 주세요.");
@@ -25,7 +28,7 @@
       res = await fetch(URL_, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(Object.assign({}, payload || {}, { action: action, password: password })),
+        body: JSON.stringify(Object.assign({}, payload || {}, { action: action, token: token })),
       });
     } catch (e) {
       throw new Error("서버에 연결하지 못했습니다. 웹앱 주소와 배포 설정(액세스: 모든 사용자)을 확인하세요.");
@@ -39,8 +42,9 @@
     if (!body.ok) {
       const err = new Error(body.error || "알 수 없는 오류");
       err.code = body.code || "";
-      if (err.code === "AUTH" || err.code === "LOCKED" || err.code === "NO_PASSWORD") {
-        forgetPassword();
+      // 로그인 이외의 요청에서 인증이 풀리면 로그인 창으로 돌아간다
+      if (action !== "login" && err.code === "AUTH") {
+        forgetSession();
         showLogin(err.message);
       }
       throw err;
@@ -50,41 +54,49 @@
 
   // ─────────── 로그인 ───────────
 
-  function forgetPassword() {
-    password = "";
-    sessionStorage.removeItem(PW_KEY);
+  function forgetSession() {
+    token = "";
+    user = null;
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(USER_KEY);
   }
 
   function showLogin(msg) {
     $("app").hidden = true;
-    $("btn-logout").hidden = true;
+    $("user-box").hidden = true;
     $("login").hidden = false;
     $("login-msg").textContent = msg || "";
     $("login-pw").value = "";
-    $("login-pw").focus();
+    ($("login-id").value ? $("login-pw") : $("login-id")).focus();
   }
 
   async function submitLogin(ev) {
     ev.preventDefault();
+    const id = $("login-id").value.trim();
     const pw = $("login-pw").value;
-    if (!pw) { $("login-msg").textContent = "비밀번호를 입력하세요."; return; }
+    if (!id || !pw) { $("login-msg").textContent = "아이디와 비밀번호를 입력하세요."; return; }
     $("btn-login").disabled = true;
     $("login-msg").textContent = "확인하는 중…";
-    password = pw;
     try {
-      await api("login");
-      sessionStorage.setItem(PW_KEY, pw);
+      const res = await api("login", { id: id, password: pw });
+      token = res.data.token;
+      user = res.data.user;
+      sessionStorage.setItem(TOKEN_KEY, token);
+      sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+      $("login-pw").value = "";
       await enterApp();
     } catch (e) {
-      // 비밀번호 오류는 api() 가 이미 로그인 화면에 표시함
-      if (!e.code) { forgetPassword(); showLogin(e.message); }
+      $("login-msg").textContent = e.message;
+      $("login-pw").value = "";
+      $("login-pw").focus();
     } finally {
       $("btn-login").disabled = false;
     }
   }
 
-  function logout() {
-    forgetPassword();
+  async function logout() {
+    try { await api("logout"); } catch (e) { /* 이미 만료됐어도 화면은 로그아웃 */ }
+    forgetSession();
     showLogin("로그아웃했습니다.");
   }
 
@@ -186,8 +198,7 @@
 
   // ─────────── 등록 폼 ───────────
 
-  const AUTHOR_KEY = "teamBudget.author";
-  const LIMIT = { MEMO: 200, AUTHOR: 30 };
+  const LIMIT = { MEMO: 200 };
   const today = () => new Date().toLocaleDateString("sv-SE"); // YYYY-MM-DD (브라우저 현지 시간)
   let hintSeq = 0; // 늦게 도착한 예산 안내 응답이 최신 값을 덮어쓰지 않게
 
@@ -198,7 +209,6 @@
       item: $("e-item").value,
       amount: $("e-amount").value.trim(),
       memo: $("e-memo").value.trim(),
-      author: $("e-author").value.trim(),
     };
   }
 
@@ -211,8 +221,6 @@
     if (!/^\d+$/.test(v.amount) || Number(v.amount) < 1) errors.push("금액은 1원 이상의 정수로 입력하세요.");
     if (!v.memo) errors.push("내용을 입력하세요.");
     else if (v.memo.length > LIMIT.MEMO) errors.push("내용은 " + LIMIT.MEMO + "자 이하로 입력하세요.");
-    if (!v.author) errors.push("작성자를 입력하세요.");
-    else if (v.author.length > LIMIT.AUTHOR) errors.push("작성자는 " + LIMIT.AUTHOR + "자 이하로 입력하세요.");
     return errors;
   }
 
@@ -252,7 +260,6 @@
     showMessage("저장하는 중…", "info");
     try {
       const res = await api("create", Object.assign({}, v, { amount: Number(v.amount) }));
-      localStorage.setItem(AUTHOR_KEY, v.author);
       const done = res.data.id + " 등록 완료 (" + res.data.dept + " " + res.data.item + " " + won(res.data.amount) + "원)";
       if (res.warnings.length) showMessage(done + "\n⚠ " + res.warnings.join("\n⚠ "), "warn");
       else showMessage(done, "success");
@@ -272,7 +279,6 @@
     fillSelect($("e-dept"), meta.depts);
     fillSelect($("e-item"), meta.items);
     $("e-date").value = today();
-    $("e-author").value = localStorage.getItem(AUTHOR_KEY) || "";
     $("expense-form").addEventListener("submit", submitExpense);
     ["e-dept", "e-item", "e-date"].forEach((id) => $(id).addEventListener("change", updateBudgetHint));
     let timer;
@@ -305,8 +311,11 @@
 
   let ready = false; // 드롭다운·폼 초기화는 한 번만
 
-  /** 비밀번호 확인 후 본 화면으로. 실패하면 Error 를 던진다 */
+  /** 로그인 확인 후 본 화면으로. 실패하면 Error 를 던진다 */
   async function enterApp() {
+    const me = await api("me");
+    user = me.data;
+    sessionStorage.setItem(USER_KEY, JSON.stringify(user));
     const meta = await api("meta");
     if (!ready) {
       fillSelect($("f-dept"), meta.data.depts);
@@ -314,9 +323,11 @@
       initForm(meta.data);
       ready = true;
     }
+    $("e-author").value = user.name; // 작성자는 서버가 로그인한 사람으로 넣는다(표시용)
+    $("user-name").textContent = user.name + " (" + user.id + ")";
     $("login").hidden = true;
     $("app").hidden = false;
-    $("btn-logout").hidden = false;
+    $("user-box").hidden = false;
     showMessage("");
     refresh();
   }
@@ -328,9 +339,9 @@
     $("btn-reset").addEventListener("click", () => { $("filters").reset(); refresh(); });
     ["f-dept", "f-item"].forEach((id) => $(id).addEventListener("change", () => refresh()));
 
-    if (!password) { showLogin(); return; }
-    // 이 탭에서 이미 로그인했다면(새로고침) 저장된 비밀번호로 바로 들어간다
-    enterApp().catch((e) => { if (!e.code) { forgetPassword(); showLogin(e.message); } });
+    if (!token) { showLogin(); return; }
+    // 이 탭에서 이미 로그인했다면(새로고침) 저장된 토큰으로 바로 들어간다
+    enterApp().catch((e) => { if (e.code !== "AUTH") { forgetSession(); showLogin(e.message); } });
   }
 
   init();

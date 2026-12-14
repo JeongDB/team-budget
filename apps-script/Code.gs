@@ -101,12 +101,14 @@ function doGet() {
 function doPost(e) {
   try {
     const req = parseRequest_(e);
+    checkPassword_(req.password);           // 모든 요청은 비밀번호부터 확인
+    if (req.action === 'login') return json_({ ok: true, data: { loggedIn: true }, warnings: [] });
     const handler = ROUTES[req.action];
     if (!handler) throw userError_('알 수 없는 요청입니다: ' + req.action);
     const result = handler(req);
     return json_({ ok: true, data: result.data, warnings: result.warnings || [] });
   } catch (err) {
-    if (err && err.isUser) return json_({ ok: false, error: err.message });
+    if (err && err.isUser) return json_({ ok: false, error: err.message, code: err.code || '' });
     console.error(err && err.stack ? err.stack : err);
     return json_({ ok: false, error: '서버 오류: ' + (err && err.message ? err.message : err) });
   }
@@ -121,6 +123,58 @@ const ROUTES = {
 };
 
 const LIMIT = { MEMO: 200, AUTHOR: 30, AMOUNT_MAX: 1000000000, LOCK_WAIT_MS: 10000 };
+
+// ───────────────────────── 비밀번호 확인 ─────────────────────────
+// 비밀번호는 코드에 적지 않는다. Apps Script 편집기 → ⚙ 프로젝트 설정 → 스크립트 속성에
+//   속성: APP_PASSWORD / 값: (원하는 비밀번호)  로 저장한다.
+// 설정되지 않았으면 모든 API 를 거절한다(열린 채로 동작하지 않게).
+
+const PASSWORD_PROP = 'APP_PASSWORD';
+// 틀린 비밀번호가 10분 안에 10번 쌓이면 10분 동안 모든 로그인을 막는다.
+// Apps Script 는 요청자 IP 를 알 수 없어 '전체' 기준으로 센다 → 공격자가 일부러 틀려서
+// 정상 사용자까지 잠시 막을 수 있다(데모용 한계).
+const AUTH = { MAX_FAILS: 10, WINDOW_SEC: 600, FAIL_DELAY_MS: 1000, CACHE_KEY: 'auth_fail_count' };
+
+function checkPassword_(given) {
+  const expected = PropertiesService.getScriptProperties().getProperty(PASSWORD_PROP);
+  if (!expected) {
+    throw userError_('서버에 비밀번호가 설정되지 않았습니다. 관리자가 Apps Script 스크립트 속성에 ' +
+      PASSWORD_PROP + ' 를 추가해야 합니다.', 'NO_PASSWORD');
+  }
+  const cache = CacheService.getScriptCache();
+  const fails = Number(cache.get(AUTH.CACHE_KEY) || 0);
+  if (fails >= AUTH.MAX_FAILS) {
+    throw userError_('비밀번호를 여러 번 틀려 잠시 막혔습니다. 10분 뒤 다시 시도하세요.', 'LOCKED');
+  }
+  if (typeof given !== 'string' || !given || !safeEqual_(given, expected)) {
+    cache.put(AUTH.CACHE_KEY, String(fails + 1), AUTH.WINDOW_SEC);
+    Utilities.sleep(AUTH.FAIL_DELAY_MS); // 무차별 대입 속도 늦추기
+    throw userError_('비밀번호가 올바르지 않습니다.', 'AUTH');
+  }
+}
+
+/** 두 문자열을 SHA-256 으로 바꿔 끝까지 비교 (비교 시간으로 내용을 추측하기 어렵게) */
+function safeEqual_(a, b) {
+  const da = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, a, Utilities.Charset.UTF_8);
+  const db = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, b, Utilities.Charset.UTF_8);
+  let diff = 0;
+  for (let i = 0; i < da.length; i++) diff |= da[i] ^ db[i];
+  return diff === 0;
+}
+
+/** 편집기 전용: 비밀번호가 설정됐는지만 확인 (값은 출력하지 않음) */
+function checkPasswordSetting() {
+  const v = PropertiesService.getScriptProperties().getProperty(PASSWORD_PROP);
+  if (!v) Logger.log('❌ %s 가 설정되지 않았습니다. 프로젝트 설정 → 스크립트 속성에서 추가하세요.', PASSWORD_PROP);
+  else Logger.log('✅ %s 설정됨 (길이 %s자)%s', PASSWORD_PROP, v.length,
+    v.length < 12 ? ' — 12자 이상을 권장합니다' : '');
+}
+
+/** 편집기 전용: 비밀번호를 여러 번 틀려 막혔을 때 즉시 풀기 */
+function clearLoginLock() {
+  CacheService.getScriptCache().remove(AUTH.CACHE_KEY);
+  Logger.log('로그인 잠금을 풀었습니다.');
+}
 
 // ───────────────────────── 조회 API ─────────────────────────
 
@@ -413,9 +467,10 @@ function json_(obj) {
 }
 
 /** 사용자에게 그대로 보여 줄 오류 (입력 잘못 등) */
-function userError_(message) {
+function userError_(message, code) {
   const err = new Error(message);
   err.isUser = true;
+  err.code = code || '';
   return err;
 }
 
@@ -476,9 +531,19 @@ function unique_(arr) {
 // ───────────────────────── 편집기 테스트 함수 ─────────────────────────
 // 웹 요청과 똑같이 doPost 를 거쳐 실행한다. 결과는 아래 '실행 로그'에서 확인.
 
+/** 테스트용 호출. 비밀번호는 스크립트 속성에서 읽어 자동으로 붙인다 (body 에 password 가 있으면 그 값 사용) */
 function callApi_(body) {
-  const out = doPost({ postData: { contents: JSON.stringify(body), type: 'text/plain' } });
+  const req = Object.assign(
+    { password: PropertiesService.getScriptProperties().getProperty(PASSWORD_PROP) || '' }, body);
+  const out = doPost({ postData: { contents: JSON.stringify(req), type: 'text/plain' } });
   return JSON.parse(out.getContent());
+}
+
+function test_auth() {
+  Logger.log('[맞는 비밀번호 login] %s', JSON.stringify(callApi_({ action: 'login' })));
+  Logger.log('[비밀번호 없음] %s', JSON.stringify(callApi_({ action: 'meta', password: '' })));
+  Logger.log('[틀린 비밀번호] %s', JSON.stringify(callApi_({ action: 'meta', password: 'wrong-password' })));
+  clearLoginLock(); // 테스트로 쌓인 실패 횟수 정리
 }
 
 function test_meta() {
@@ -517,7 +582,7 @@ function test_summary() {
 function test_errors() {
   Logger.log('[없는 action] %s', JSON.stringify(callApi_({ action: 'nope' })));
   Logger.log('[action 누락] %s', JSON.stringify(callApi_({})));
-  const raw = doPost({ postData: { contents: '{not json' } });
+  const raw = doPost({ postData: { contents: '{not json' } }); // 비밀번호 확인 전에 거절됨
   Logger.log('[깨진 JSON] %s', raw.getContent());
   Logger.log('[관리 함수 호출 시도] %s', JSON.stringify(callApi_({ action: 'setupSheets' })));
 }

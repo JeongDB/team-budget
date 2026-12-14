@@ -7,11 +7,16 @@
   const $ = (id) => document.getElementById(id);
   const won = (n) => Number(n).toLocaleString("ko-KR");
 
+  // 비밀번호는 코드에 없다. 사용자가 입력한 값을 이 탭에서만 기억한다(sessionStorage: 탭을 닫으면 사라짐).
+  // 확인은 서버(Apps Script)가 요청마다 한다.
+  const PW_KEY = "teamBudget.pw";
+  let password = sessionStorage.getItem(PW_KEY) || "";
+
   // ─────────── API ───────────
 
   /**
    * Apps Script 호출. CORS 사전 요청을 피하려고 POST + text/plain, 커스텀 헤더 없음.
-   * 성공하면 { data, warnings } 를 돌려주고, 실패하면 Error 를 던진다.
+   * 비밀번호는 본문에 함께 보낸다. 성공하면 { data, warnings }, 실패하면 Error(code 포함)를 던진다.
    */
   async function api(action, payload) {
     if (!URL_) throw new Error("config.js 의 WEB_APP_URL 이 비어 있습니다. Apps Script 웹앱 주소를 넣어 주세요.");
@@ -20,7 +25,7 @@
       res = await fetch(URL_, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(Object.assign({ action: action }, payload || {})),
+        body: JSON.stringify(Object.assign({}, payload || {}, { action: action, password: password })),
       });
     } catch (e) {
       throw new Error("서버에 연결하지 못했습니다. 웹앱 주소와 배포 설정(액세스: 모든 사용자)을 확인하세요.");
@@ -31,8 +36,56 @@
     } catch (e) {
       throw new Error("서버 응답을 읽지 못했습니다 (HTTP " + res.status + "). 웹앱 주소가 /exec 로 끝나는지 확인하세요.");
     }
-    if (!body.ok) throw new Error(body.error || "알 수 없는 오류");
+    if (!body.ok) {
+      const err = new Error(body.error || "알 수 없는 오류");
+      err.code = body.code || "";
+      if (err.code === "AUTH" || err.code === "LOCKED" || err.code === "NO_PASSWORD") {
+        forgetPassword();
+        showLogin(err.message);
+      }
+      throw err;
+    }
     return { data: body.data, warnings: body.warnings || [] };
+  }
+
+  // ─────────── 로그인 ───────────
+
+  function forgetPassword() {
+    password = "";
+    sessionStorage.removeItem(PW_KEY);
+  }
+
+  function showLogin(msg) {
+    $("app").hidden = true;
+    $("btn-logout").hidden = true;
+    $("login").hidden = false;
+    $("login-msg").textContent = msg || "";
+    $("login-pw").value = "";
+    $("login-pw").focus();
+  }
+
+  async function submitLogin(ev) {
+    ev.preventDefault();
+    const pw = $("login-pw").value;
+    if (!pw) { $("login-msg").textContent = "비밀번호를 입력하세요."; return; }
+    $("btn-login").disabled = true;
+    $("login-msg").textContent = "확인하는 중…";
+    password = pw;
+    try {
+      await api("login");
+      sessionStorage.setItem(PW_KEY, pw);
+      await enterApp();
+    } catch (e) {
+      // 비밀번호 오류는 api() 가 이미 로그인 화면에 표시함
+      if (!e.code) { forgetPassword(); showLogin(e.message); }
+    } finally {
+      $("btn-login").disabled = false;
+    }
+  }
+
+  function logout() {
+    forgetPassword();
+    showLogin("로그아웃했습니다.");
   }
 
   // ─────────── 화면 도우미 ───────────
@@ -250,23 +303,34 @@
     }
   }
 
-  async function init() {
+  let ready = false; // 드롭다운·폼 초기화는 한 번만
+
+  /** 비밀번호 확인 후 본 화면으로. 실패하면 Error 를 던진다 */
+  async function enterApp() {
+    const meta = await api("meta");
+    if (!ready) {
+      fillSelect($("f-dept"), meta.data.depts);
+      fillSelect($("f-item"), meta.data.items);
+      initForm(meta.data);
+      ready = true;
+    }
+    $("login").hidden = true;
+    $("app").hidden = false;
+    $("btn-logout").hidden = false;
+    showMessage("");
+    refresh();
+  }
+
+  function init() {
+    $("login-form").addEventListener("submit", submitLogin);
+    $("btn-logout").addEventListener("click", logout);
     $("filters").addEventListener("submit", (ev) => { ev.preventDefault(); refresh(); });
     $("btn-reset").addEventListener("click", () => { $("filters").reset(); refresh(); });
     ["f-dept", "f-item"].forEach((id) => $(id).addEventListener("change", () => refresh()));
 
-    try {
-      const meta = await api("meta");
-      fillSelect($("f-dept"), meta.data.depts);
-      fillSelect($("f-item"), meta.data.items);
-      initForm(meta.data);
-    } catch (e) {
-      showMessage(e.message, "error");
-      $("summary-body").replaceChildren(emptyRow(5, "데이터를 불러오지 못했습니다."));
-      $("list-body").replaceChildren(emptyRow(8, "데이터를 불러오지 못했습니다."));
-      return;
-    }
-    refresh();
+    if (!password) { showLogin(); return; }
+    // 이 탭에서 이미 로그인했다면(새로고침) 저장된 비밀번호로 바로 들어간다
+    enterApp().catch((e) => { if (!e.code) { forgetPassword(); showLogin(e.message); } });
   }
 
   init();

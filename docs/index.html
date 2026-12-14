@@ -11,6 +11,11 @@
       --accent: #2f6fde; --warn-bg: #fff6e0; --warn: #9a6700; --over-bg: #ffebe9; --over: #c62828;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    .header-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    #login { max-width: 360px; margin: 60px auto; }
+    #login form { display: grid; gap: 12px; }
+    #login-msg { color: var(--over); font-size: 13px; min-height: 1em; }
     body { margin: 0; background: var(--bg); color: var(--text);
       font: 14px/1.5 "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; }
     header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 24px; }
@@ -56,11 +61,25 @@
 </head>
 <body>
   <header>
-    <h1>팀 예산관리</h1>
-    <div class="notice">⚠ 가상 데이터 전용 데모입니다. 이 페이지와 API 는 누구나 읽고 쓸 수 있으니 실제 정보를 입력하지 마세요.</div>
+    <div class="header-row">
+      <h1>팀 예산관리</h1>
+      <button type="button" id="btn-logout" hidden>로그아웃</button>
+    </div>
+    <div class="notice">⚠ 가상 데이터 전용 데모입니다. 비밀번호를 아는 사람은 누구나 읽고 쓸 수 있으니 실제 정보를 입력하지 마세요.</div>
   </header>
 
-  <main>
+  <section id="login" hidden>
+    <h2>비밀번호 입력</h2>
+    <form id="login-form">
+      <label>비밀번호
+        <input type="password" id="login-pw" autocomplete="current-password" required>
+      </label>
+      <button type="submit" class="primary" id="btn-login">들어가기</button>
+      <div id="login-msg" role="alert"></div>
+    </form>
+  </section>
+
+  <main id="app" hidden>
     <div id="message" role="status"></div>
 
     <section>

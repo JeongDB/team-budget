@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>팀 예산관리 (가상 데이터)</title>
+  <link rel="icon" href="data:,">  <!-- favicon.ico 404 방지 -->
+  <style>
+    :root {
+      --bg: #f6f7f9; --card: #fff; --line: #e3e6ea; --text: #1f2328; --muted: #6a737d;
+      --accent: #2f6fde; --warn-bg: #fff6e0; --warn: #9a6700; --over-bg: #ffebe9; --over: #c62828;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.5 "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; }
+    header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 24px; }
+    header h1 { margin: 0; font-size: 20px; }
+    .notice { margin-top: 6px; font-size: 12px; color: var(--warn); }
+    main { max-width: 1100px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 20px; }
+    section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    .sub { color: var(--muted); font-size: 12px; font-weight: normal; margin-left: 6px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    select, input, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: .5; cursor: default; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    td.memo { white-space: normal; }
+    tr.total td { font-weight: 600; background: #fafbfc; }
+    tr.warn td { background: var(--warn-bg); }
+    tr.over td { background: var(--over-bg); }
+    tr.over td.rate { color: var(--over); font-weight: 700; }
+    .bar { display: inline-block; width: 80px; height: 6px; background: var(--line); border-radius: 3px; vertical-align: middle; margin-left: 8px; overflow: hidden; }
+    .bar > span { display: block; height: 100%; background: var(--accent); }
+    tr.warn .bar > span { background: var(--warn); }
+    tr.over .bar > span { background: var(--over); }
+    .table-wrap { overflow-x: auto; }
+    .meta-line { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+    .empty { color: var(--muted); text-align: center; padding: 20px; }
+    #message { display: none; padding: 10px 14px; border-radius: 6px; }
+    #message.error { display: block; background: var(--over-bg); color: var(--over); }
+    #message.info { display: block; background: #eef4ff; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>팀 예산관리</h1>
+    <div class="notice">⚠ 가상 데이터 전용 데모입니다. 이 페이지와 API 는 누구나 읽고 쓸 수 있으니 실제 정보를 입력하지 마세요.</div>
+  </header>
+
+  <main>
+    <div id="message" role="status"></div>
+
+    <section>
+      <h2>조회 조건</h2>
+      <form id="filters" class="filters">
+        <label>부서
+          <select id="f-dept"><option value="">전체</option></select>
+        </label>
+        <label>항목
+          <select id="f-item"><option value="">전체</option></select>
+        </label>
+        <label>시작일
+          <input type="date" id="f-from">
+        </label>
+        <label>종료일
+          <input type="date" id="f-to">
+        </label>
+        <button type="submit" class="primary" id="btn-search">조회</button>
+        <button type="button" id="btn-reset">초기화</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>예산 대비 집행률 <span class="sub" id="summary-caption"></span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>항목</th><th class="num">연간예산</th><th class="num">집행액</th>
+              <th class="num">잔액</th><th class="num">집행률</th>
+            </tr>
+          </thead>
+          <tbody id="summary-body"><tr><td colspan="5" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>지출 목록</h2>
+      <div class="meta-line" id="list-caption"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th><th>일자</th><th>부서</th><th>항목</th><th class="num">금액</th>
+              <th>내용</th><th>작성자</th><th>수정일시</th>
+            </tr>
+          </thead>
+          <tbody id="list-body"><tr><td colspan="8" class="empty">불러오는 중…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# OS / 편집기
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Claude Code 로컬 설정
+.claude/settings.local.json
+
+# 비밀값 (이 프로젝트는 쓰지 않지만 실수 방지)
+.env
+*.local.*

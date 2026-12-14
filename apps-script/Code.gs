@@ -539,6 +539,18 @@ function callApi_(body) {
   return JSON.parse(out.getContent());
 }
 
+/** 응답이 실패면 서버가 보낸 이유를 담아 멈춘다 (data 가 없어 엉뚱한 TypeError 가 나지 않게) */
+function expectOk_(res, label) {
+  if (!res.ok) {
+    let hint = '';
+    if (res.code === 'NO_PASSWORD') hint = ' → 프로젝트 설정 → 스크립트 속성에 APP_PASSWORD 를 추가하세요.';
+    else if (res.code === 'LOCKED') hint = ' → clearLoginLock 을 실행하세요.';
+    else if (res.code === 'AUTH') hint = ' → 스크립트 속성 이름이 정확히 APP_PASSWORD 인지 확인하세요.';
+    throw new Error('[' + label + '] 서버가 거절함: ' + res.error + (res.code ? ' (' + res.code + ')' : '') + hint);
+  }
+  return res;
+}
+
 function test_auth() {
   Logger.log('[맞는 비밀번호 login] %s', JSON.stringify(callApi_({ action: 'login' })));
   Logger.log('[비밀번호 없음] %s', JSON.stringify(callApi_({ action: 'meta', password: '' })));
@@ -547,19 +559,19 @@ function test_auth() {
 }
 
 function test_meta() {
-  const res = callApi_({ action: 'meta' });
+  const res = expectOk_(callApi_({ action: 'meta' }), 'meta');
   Logger.log('ok=%s 부서=%s 항목=%s 예산행=%s',
     res.ok, JSON.stringify(res.data.depts), JSON.stringify(res.data.items), res.data.budgets.length);
 }
 
 function test_list() {
-  const all = callApi_({ action: 'list' });
+  const all = expectOk_(callApi_({ action: 'list' }), 'list 전체');
   Logger.log('[전체] ok=%s 건수=%s 첫 행=%s', all.ok, all.data.length, JSON.stringify(all.data[0]));
 
-  const dev = callApi_({ action: 'list', dept: '개발팀', item: '교육비' });
+  const dev = expectOk_(callApi_({ action: 'list', dept: '개발팀', item: '교육비' }), 'list 개발팀·교육비');
   Logger.log('[개발팀·교육비] 건수=%s (기대 3)', dev.data.length);
 
-  const q1 = callApi_({ action: 'list', from: '2026-01-01', to: '2026-03-31' });
+  const q1 = expectOk_(callApi_({ action: 'list', from: '2026-01-01', to: '2026-03-31' }), 'list 1분기');
   Logger.log('[2026 1분기] 건수=%s (기대 10)', q1.data.length);
 
   const bad = callApi_({ action: 'list', from: '2026-13-01' });
@@ -567,14 +579,14 @@ function test_list() {
 }
 
 function test_summary() {
-  const all = callApi_({ action: 'summary' });
+  const all = expectOk_(callApi_({ action: 'summary' }), 'summary 전체');
   Logger.log('[전 부서] ok=%s', all.ok);
   all.data.rows.concat([all.data.total]).forEach(function (r) {
     Logger.log('  ' + r.item + ': 예산 ' + r.budget + ' / 집행 ' + r.spent +
       ' / 잔액 ' + r.remaining + ' / 집행률 ' + r.rate + '퍼센트');
   });
 
-  const dev = callApi_({ action: 'summary', dept: '개발팀' });
+  const dev = expectOk_(callApi_({ action: 'summary', dept: '개발팀' }), 'summary 개발팀');
   const edu = dev.data.rows.filter(function (r) { return r.item === '교육비'; })[0];
   Logger.log('[개발팀 교육비] 집행률 ' + edu.rate + '퍼센트 (기대 93.3)');
 }
@@ -594,6 +606,7 @@ function test_create() {
   const base = { action: 'create', date: '2026-12-01', dept: '기획팀', item: '회의비',
                  amount: 50000, memo: '테스트 등록', author: '테스트A' };
   const merge = function (o) { return Object.assign({}, base, o); };
+  expectOk_(callApi_({ action: 'login' }), '비밀번호 확인'); // 비밀번호 문제면 여기서 바로 알려 줌
 
   // 거절되어야 하는 입력
   [
